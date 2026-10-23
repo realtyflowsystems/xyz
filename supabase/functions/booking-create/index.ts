@@ -1,8 +1,11 @@
-// booking-create — RealtyFlow Systems
-// Rewritten to match actual Supabase schema.
-// Triggered by booking.html form (no JWT required — public endpoint).
-// Actions: upsert lead → create booking → send immediate confirmation email
-//          → enroll in Post-Booking Nurture sequence (SMS reminder fires via sequence-runner)
+// booking-create v18 — RealtyFlow Systems
+// Handles submissions from the native booking page (realtyflowsystems.com/booking). No Cal.com dependency.
+// v18 (2026-10-23): SMS consent gating for 10DLC. The booking form sends sms_consent (unchecked by default).
+//   - No consent  -> lead.opted_out_sms = true, so sequence-runner skips every SMS step for this lead.
+//   - Consent     -> opted_out_sms is left untouched (a prior STOP is never overridden by a re-booking).
+//   - Consent evidence (value, timestamp, disclosure version, IP, user agent) is stored in activity_log.
+// v17 (2026-10-17): realtyflowsystems.com verified in Resend; FROM moved to erics@realtyflowsystems.com.
+// v16: FROM on realtyflow.xyz + reply_to; Resend failures logged.
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -12,9 +15,11 @@ const CORS = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
-// Stage constants matching the actual DB schema
 const STAGE_BOOKED = 2;
 const STAGE_NAME_BOOKED = "Booked";
+const FROM_ADDRESS = "RealtyFlow Systems <erics@realtyflowsystems.com>";
+const REPLY_TO = "erics@realtyflowsystems.com";
+const SMS_CONSENT_TEXT_VERSION = "booking-2026-10-23";
 
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
@@ -22,12 +27,12 @@ serve(async (req: Request) => {
   try {
     const body = await req.json();
     const { name, email, phone, slot_time, source } = body;
+    const smsConsent = body.sms_consent === true;
 
     if (!name?.trim() || !email?.trim() || !phone?.trim()) {
       return json({ error: "name, email, and phone are required" }, 400);
     }
 
-    // Split "First Last" → fname + lname
     const nameParts = name.trim().split(/\s+/);
     const fname = nameParts[0] ?? name.trim();
     const lname = nameParts.slice(1).join(" ") || "";
@@ -37,27 +42,26 @@ serve(async (req: Request) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
     );
 
-    // Upsert lead by email — update stage if they're booking for the first time or re-booking
+    const leadRow: Record<string, unknown> = {
+      fname,
+      lname,
+      email: email.trim().toLowerCase(),
+      phone: normalizePhone(phone),
+      source: source ?? "Booking Page",
+      stage: STAGE_BOOKED,
+      stage_name: STAGE_NAME_BOOKED,
+    };
+    // No SMS consent on this booking -> suppress all SMS for this lead.
+    if (!smsConsent) leadRow.opted_out_sms = true;
+
     const { data: lead, error: leadErr } = await supabase
       .from("leads")
-      .upsert(
-        {
-          fname,
-          lname,
-          email: email.trim().toLowerCase(),
-          phone: normalizePhone(phone),
-          source: source ?? "Booking Page",
-          stage: STAGE_BOOKED,
-          stage_name: STAGE_NAME_BOOKED,
-        },
-        { onConflict: "email" }
-      )
+      .upsert(leadRow, { onConflict: "email" })
       .select()
       .single();
 
     if (leadErr) throw leadErr;
 
-    // Create booking record
     const { data: booking, error: bookingErr } = await supabase
       .from("bookings")
       .insert({
@@ -71,7 +75,6 @@ serve(async (req: Request) => {
 
     if (bookingErr) throw bookingErr;
 
-    // Send immediate confirmation email via Resend
     const resendKey = Deno.env.get("RESEND_API_KEY");
     if (resendKey) {
       const slotDisplay = slot_time
@@ -92,7 +95,8 @@ serve(async (req: Request) => {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          from: "RealtyFlow Systems <erics@realtyflow.xyz>",
+          from: FROM_ADDRESS,
+          reply_to: REPLY_TO,
           to: [email.trim()],
           subject: "Your Revenue Audit is Confirmed — RealtyFlow Systems",
           html: confirmationEmail(fname, slotDisplay),
@@ -100,8 +104,8 @@ serve(async (req: Request) => {
       });
 
       const emailData = await emailRes.json();
+      if (!emailRes.ok) console.error("booking-create resend error:", JSON.stringify(emailData));
 
-      // Log email in the `emails` table
       await supabase.from("emails").insert({
         lead_id: lead.id,
         resend_id: emailData.id ?? null,
@@ -111,8 +115,6 @@ serve(async (req: Request) => {
       });
     }
 
-    // Enroll in Post-Booking Nurture sequence (handles 24hr SMS reminder)
-    // Find the sequence by name
     const { data: sequence } = await supabase
       .from("sequences")
       .select("id")
@@ -121,7 +123,6 @@ serve(async (req: Request) => {
       .single();
 
     if (sequence) {
-      // Get step 2 (SMS reminder at 23hrs) — we skip step 1 since we sent confirmation directly
       const { data: step2 } = await supabase
         .from("sequence_steps")
         .select("delay_hours")
@@ -132,7 +133,7 @@ serve(async (req: Request) => {
       await supabase.from("sequence_enrollments").insert({
         lead_id: lead.id,
         sequence_id: sequence.id,
-        current_step: 1, // step 1 already handled by this function
+        current_step: 1,
         next_send_at: step2
           ? new Date(Date.now() + step2.delay_hours * 3_600_000).toISOString()
           : null,
@@ -140,12 +141,19 @@ serve(async (req: Request) => {
       });
     }
 
-    // Log activity
     await supabase.from("activity_log").insert({
       lead_id: lead.id,
       type: "booking_created",
       description: `Revenue Audit booked${slot_time ? " for " + slot_time : ""}`,
-      metadata: { booking_id: booking.id, source: source ?? "Booking Page" },
+      metadata: {
+        booking_id: booking.id,
+        source: source ?? "Booking Page",
+        sms_consent: smsConsent,
+        sms_consent_at: smsConsent ? new Date().toISOString() : null,
+        sms_consent_text_version: SMS_CONSENT_TEXT_VERSION,
+        ip: req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null,
+        user_agent: req.headers.get("user-agent") ?? null,
+      },
     });
 
     return json({ success: true, booking_id: booking.id, lead_id: lead.id });
@@ -202,13 +210,13 @@ function confirmationEmail(fname: string, slotDisplay: string | null): string {
     </div>
     <p style="font-size:13px;color:#AAA;line-height:1.75;">
       Questions? Reply here or reach me at
-      <a href="mailto:erics@realtyflow.xyz" style="color:#C9A84C;text-decoration:none;">erics@realtyflow.xyz</a>
+      <a href="mailto:erics@realtyflowsystems.com" style="color:#C9A84C;text-decoration:none;">erics@realtyflowsystems.com</a>
     </p>
   </div>
   <div style="padding:20px 40px;border-top:1px solid rgba(255,255,255,.06);">
     <p style="font-size:11px;color:#444;margin:0;line-height:1.7;">
       RealtyFlow Systems · 820 Massachusetts Ave, Cambridge, MA 02139<br>
-      MA TCPA Compliant · <a href="mailto:erics@realtyflow.xyz?subject=Unsubscribe" style="color:#555;">Unsubscribe</a>
+      MA TCPA Compliant · <a href="mailto:erics@realtyflowsystems.com?subject=Unsubscribe" style="color:#555;">Unsubscribe</a>
     </p>
   </div>
 </body>

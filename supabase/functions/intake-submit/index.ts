@@ -1,8 +1,11 @@
-// intake-submit — RealtyFlow Systems
-// POST { token, name, email, phone, market, brokerage, monthly_leads,
-//         lead_sources, response_time, closings_90d, avg_commission,
-//         current_crm, after_hours_flow, cold_follow_up, biggest_challenge }
-// JWT off — called from public /intake page.
+// intake-submit v7 — RealtyFlow Systems
+// v7 (2026-10-23): SMS consent gating for 10DLC. The intake form sends sms_consent (unchecked by default).
+//   - No consent  -> lead.opted_out_sms = true, so sequence-runner skips the Post-Intake SMS step.
+//   - Consent     -> opted_out_sms is left untouched (a prior STOP is never overridden).
+//   - Consent evidence (value, timestamp, disclosure version, IP, user agent) is stored in activity_log.
+// v6 (2026-10-17): realtyflowsystems.com verified in Resend; internal notification FROM erics@realtyflowsystems.com.
+// v5: notification from verified domain + reply_to submitter; rejection logged.
+// v4: Insert into sequence_enrollments after activity_log (Post-Intake Nurture, 1hr delay, 24h idempotency guard)
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -13,8 +16,11 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Headers": "Content-Type, Authorization",
 };
 
+const POST_INTAKE_SEQUENCE_ID = "4772664f-b930-4f71-b4b0-fb726fdb46ee";
+const STEP_1_DELAY_HOURS = 1;
+const SMS_CONSENT_TEXT_VERSION = "intake-2026-10-23";
+
 serve(async (req: Request) => {
-  // Handle CORS preflight
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
@@ -69,8 +75,8 @@ serve(async (req: Request) => {
     cold_follow_up?: string;
     biggest_challenge?: string;
   };
+  const smsConsent = body.sms_consent === true;
 
-  // Validate required fields
   if (!name || !name.trim()) {
     return new Response(JSON.stringify({ error: "Full name is required." }), {
       status: 400,
@@ -94,7 +100,6 @@ serve(async (req: Request) => {
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
   );
 
-  // Step 1: Look up payment by stripe_checkout_session_id if token provided
   let lead_id: string | null = null;
 
   if (token && token.trim()) {
@@ -103,13 +108,9 @@ serve(async (req: Request) => {
       .select("lead_id")
       .eq("stripe_checkout_session_id", token.trim())
       .maybeSingle();
-
-    if (payment?.lead_id) {
-      lead_id = payment.lead_id;
-    }
+    if (payment?.lead_id) lead_id = payment.lead_id;
   }
 
-  // Step 2: Upsert lead by email — update name/phone/market fields
   const upsertPayload: Record<string, unknown> = {
     email: normalizedEmail,
     fname,
@@ -117,6 +118,11 @@ serve(async (req: Request) => {
   };
   if (phone)  upsertPayload.phone  = (phone as string).trim();
   if (market) upsertPayload.market = (market as string).trim();
+  if (monthly_leads != null) upsertPayload.volume   = String(monthly_leads);
+  if (response_time)         upsertPayload.sides    = response_time;
+  if (closings_90d != null)  upsertPayload.market   = upsertPayload.market ?? String(closings_90d);
+  // No SMS consent on this intake -> suppress all SMS for this lead.
+  if (!smsConsent) upsertPayload.opted_out_sms = true;
 
   const { data: lead, error: leadErr } = await supabase
     .from("leads")
@@ -132,12 +138,14 @@ serve(async (req: Request) => {
     });
   }
 
-  // Use the lead_id from payment lookup or from the upserted lead
-  if (!lead_id) {
-    lead_id = lead.id;
+  if (!lead_id) lead_id = lead.id;
+
+  // If the payment record points at a different lead row than the email upsert,
+  // apply the same SMS suppression there too so the enrolled lead is covered.
+  if (!smsConsent && lead_id !== lead.id) {
+    await supabase.from("leads").update({ opted_out_sms: true }).eq("id", lead_id);
   }
 
-  // Step 3: Insert activity_log entry
   const metadata = {
     token:             token || null,
     name:              name.trim(),
@@ -154,6 +162,11 @@ serve(async (req: Request) => {
     after_hours_flow:  after_hours_flow || null,
     cold_follow_up:    cold_follow_up || null,
     biggest_challenge: biggest_challenge || null,
+    sms_consent:              smsConsent,
+    sms_consent_at:           smsConsent ? new Date().toISOString() : null,
+    sms_consent_text_version: SMS_CONSENT_TEXT_VERSION,
+    ip:                       req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null,
+    user_agent:               req.headers.get("user-agent") ?? null,
   };
 
   const { error: logErr } = await supabase.from("activity_log").insert({
@@ -163,12 +176,55 @@ serve(async (req: Request) => {
     metadata,
   });
 
-  if (logErr) {
-    console.error("activity_log insert error:", logErr);
-    // Non-fatal — continue
+  if (logErr) console.error("activity_log insert error:", logErr);
+
+  const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+
+  const { data: existingEnrollment } = await supabase
+    .from("sequence_enrollments")
+    .select("id")
+    .eq("lead_id", lead_id)
+    .eq("sequence_id", POST_INTAKE_SEQUENCE_ID)
+    .gte("started_at", cutoff)
+    .maybeSingle();
+
+  if (!existingEnrollment) {
+    const nextSendAt = new Date(
+      Date.now() + STEP_1_DELAY_HOURS * 60 * 60 * 1000
+    ).toISOString();
+
+    const { error: enrollError } = await supabase
+      .from("sequence_enrollments")
+      .insert({
+        lead_id,
+        sequence_id:  POST_INTAKE_SEQUENCE_ID,
+        current_step: 1,
+        next_send_at: nextSendAt,
+        started_at:   new Date().toISOString(),
+        paused:       false,
+        cancelled:    false,
+      });
+
+    if (enrollError) {
+      console.error("sequence enrollment error:", enrollError);
+      await supabase.from("activity_log").insert({
+        lead_id,
+        type:        "enrollment_error",
+        description: "Failed to enroll in Post-Intake Nurture",
+        metadata:    { error: enrollError.message },
+      });
+    } else {
+      await supabase.from("activity_log").insert({
+        lead_id,
+        type:        "sequence_enrolled",
+        description: "Enrolled in Post-Intake Nurture",
+        metadata:    { sequence_id: POST_INTAKE_SEQUENCE_ID, next_send_at: nextSendAt },
+      });
+    }
+  } else {
+    console.log(`Lead ${lead_id} already enrolled — skipping duplicate enrollment`);
   }
 
-  // Step 4: Notify Erics via Resend
   const resendKey = Deno.env.get("RESEND_API_KEY");
   if (resendKey) {
     const subject = `Audit Intake Received — ${name.trim()}`;
@@ -193,6 +249,7 @@ serve(async (req: Request) => {
       formatRow("Name",              name.trim()),
       formatRow("Email",             normalizedEmail),
       formatRow("Phone",             phone),
+      formatRow("SMS Consent",       smsConsent ? "Yes" : "No"),
       formatRow("Market",            market),
       formatRow("Brokerage",         brokerage),
       formatRow("Monthly Leads",     monthly_leads),
@@ -207,14 +264,12 @@ serve(async (req: Request) => {
     ].join("");
 
     const emailHtml = `<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="UTF-8"/></head>
+<html lang="en"><head><meta charset="UTF-8"/></head>
 <body style="margin:0;padding:0;background:#0A0A0A;">
 <table width="100%" cellpadding="0" cellspacing="0" style="background:#0A0A0A;">
 <tr><td align="center" style="padding:40px 20px;">
 <table width="560" cellpadding="0" cellspacing="0"
        style="max-width:560px;width:100%;background:#0A0A0A;border:1px solid rgba(201,168,76,.15);">
-
 <tr><td style="padding:32px 40px 20px;border-bottom:1px solid rgba(201,168,76,.15);">
   <p style="margin:0 0 8px;font-size:10px;color:#C9A84C;letter-spacing:.3em;
             text-transform:uppercase;font-family:Arial,sans-serif;">RealtyFlow Systems — Internal</p>
@@ -224,7 +279,6 @@ serve(async (req: Request) => {
     <em style="font-style:italic;color:#C9A84C;">${name.trim()}</em>
   </h1>
 </td></tr>
-
 <tr><td style="padding:28px 40px;">
   <table width="100%" cellpadding="0" cellspacing="0"
          style="background:#111111;border:1px solid rgba(255,255,255,.06);">
@@ -239,45 +293,39 @@ serve(async (req: Request) => {
     ${tableRows}
   </table>
 </td></tr>
-
 <tr><td style="padding:0 40px 32px;">
   <p style="margin:0;font-size:12px;color:#555555;font-family:Arial,sans-serif;line-height:1.6;">
-    Token: ${token || "none"}<br/>
-    Lead ID: ${lead_id}
+    Token: ${token || "none"}<br/>Lead ID: ${lead_id}
   </p>
 </td></tr>
-
 <tr><td style="padding:20px 40px;border-top:1px solid rgba(255,255,255,.05);">
   <p style="margin:0;font-size:11px;color:#333;font-family:Arial,sans-serif;line-height:1.6;">
-    RealtyFlow Systems &middot; 820 Massachusetts Ave, Cambridge, MA 02139<br/>
-    <a href="mailto:erics@realtyflow.xyz" style="color:#555;text-decoration:none;">erics@realtyflow.xyz</a>
-    &middot; (617) 702-2742
+    RealtyFlow Systems &middot; 820 Massachusetts Ave, Cambridge, MA 02139
   </p>
 </td></tr>
-
 </table>
 </td></tr>
 </table>
-</body>
-</html>`;
+</body></html>`;
 
     try {
-      await fetch("https://api.resend.com/emails", {
+      const notifyRes = await fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${resendKey}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          from: "RealtyFlow Systems internal <erics@realtyflow.xyz>",
-          to:   ["erics@realtyflow.xyz"],
+          from:     "RealtyFlow Systems <erics@realtyflowsystems.com>",
+          reply_to: normalizedEmail,
+          to:       ["erics@realtyflowsystems.com"],
           subject,
-          html: emailHtml,
+          html:     emailHtml,
         }),
       });
+      if (!notifyRes.ok) console.error("Resend notification rejected:", await notifyRes.text());
     } catch (err) {
       console.error("Resend notification failed:", err);
-      // Non-fatal — return success regardless
     }
   }
 
