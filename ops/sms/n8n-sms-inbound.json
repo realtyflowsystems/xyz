@@ -1,0 +1,79 @@
+{
+  "name": "RFS SMS Inbound (Telnyx STOP/START/HELP)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "telnyx-sms-CHANGE-ME-TO-A-LONG-RANDOM-STRING",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "name": "Telnyx Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "rfs-telnyx-inbound"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || {};\nconst d = body.data || {};\nconst p = d.payload || {};\nif (d.event_type !== 'message.received') return [];\nconst phone = p.from && p.from.phone_number;\nif (!/^\\+1\\d{10}$/.test(phone || '')) return [];\nconst text = String(p.text || '').trim();\nconst w = text.toUpperCase().replace(/[^A-Z]/g, '');\nconst STOP = ['STOP','STOPALL','UNSUBSCRIBE','CANCEL','END','QUIT','REVOKE','OPTOUT'];\nconst START = ['START','UNSTOP'];\nlet action = 'other';\nif (STOP.includes(w) || /\\b(stop|unsubscribe|opt ?out|remove me|do not text|don'?t text)\\b/i.test(text)) action = 'stop';\nelse if (START.includes(w)) action = 'start';\nelse if (w === 'HELP' || w === 'INFO') action = 'help';\nreturn [{ json: { phone, action, text: text.slice(0, 500) } }];"
+      },
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "name": "Parse Keyword",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ev AS (\n  INSERT INTO sms_events (phone_e164, direction, event_type, body)\n  VALUES ($1, 'in', $2::text, $3) RETURNING id\n),\nup AS (\n  INSERT INTO sms_consent (phone_e164, status, opted_out_at)\n  SELECT $1, 'opted_out', now() WHERE $2::text = 'stop'\n  ON CONFLICT (phone_e164) DO UPDATE\n    SET status = 'opted_out', opted_out_at = now(), updated_at = now()\n  RETURNING id\n)\nUPDATE sms_consent\nSET status = 'opted_in', opted_out_at = NULL, updated_at = now()\nWHERE phone_e164 = $1 AND $2::text = 'start' AND consent_at IS NOT NULL;",
+        "options": {
+          "queryReplacement": "={{ [$json.phone, $json.action, $json.text] }}"
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000003",
+      "name": "Record Opt-Out / Opt-In",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        480,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Telnyx Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parse Keyword",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Keyword": {
+      "main": [
+        [
+          {
+            "node": "Record Opt-Out / Opt-In",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
