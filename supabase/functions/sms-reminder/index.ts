@@ -1,14 +1,8 @@
 // sms-reminder — RealtyFlow Systems
 // Runs every 5 minutes via Supabase pg_cron.
 // Sends Telnyx SMS 1 hour before each confirmed booking.
-//
-// To schedule: Dashboard → Database → Extensions → enable pg_cron, then:
-// select cron.schedule('sms-reminder', '*/5 * * * *',
-//   $$select net.http_post(
-//     url:='https://wufmcymarbkrjzaqapuu.supabase.co/functions/v1/sms-reminder',
-//     headers:='{"Authorization":"Bearer YOUR_SERVICE_ROLE_KEY"}'::jsonb
-//   )$$
-// );
+// 2026-10-17: reminder copy aligned to async audit flow (no live-call promise);
+//             contact details updated to erics@realtyflowsystems.com / (617) 501-1920.
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -47,9 +41,8 @@ serve(async (_req: Request) => {
 
     const firstName = lead.fname ?? "there";
     const message =
-      `Hi ${firstName} — your RealtyFlow Revenue Audit starts in 1 hour. ` +
-      `We'll call you at this number. ` +
-      `Questions? Email erics@realtyflow.xyz. Reply STOP to opt out.`;
+      `Hi ${firstName}, a reminder from RealtyFlow Systems: your Revenue Audit time is in about 1 hour and we'll reach out then. ` +
+      `Questions? Email erics@realtyflowsystems.com or call (617) 501-1920. Reply STOP to opt out.`;
 
     const telnyxRes = await fetch("https://api.telnyx.com/v2/messages", {
       method: "POST",
@@ -68,7 +61,7 @@ serve(async (_req: Request) => {
       lead_id:   booking.lead_id,
       to_phone:  lead.phone,
       message,
-      twilio_sid: msgId,   // column kept for schema compatibility; stores Telnyx message ID
+      twilio_sid: msgId,
       status:    msgStatus,
     });
 

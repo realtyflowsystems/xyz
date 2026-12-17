@@ -1,4 +1,6 @@
-// intake-submit v7 — RealtyFlow Systems
+// intake-submit v8 — RealtyFlow Systems
+// v8 (2026-11-07): Enroll at current_step 0. sequence-runner treats current_step as the LAST step sent
+//   and sends current_step + 1, so enrolling at 1 skipped Post-Intake email 1 entirely.
 // v7 (2026-10-23): SMS consent gating for 10DLC. The intake form sends sms_consent (unchecked by default).
 //   - No consent  -> lead.opted_out_sms = true, so sequence-runner skips the Post-Intake SMS step.
 //   - Consent     -> opted_out_sms is left untouched (a prior STOP is never overridden).
@@ -198,7 +200,7 @@ serve(async (req: Request) => {
       .insert({
         lead_id,
         sequence_id:  POST_INTAKE_SEQUENCE_ID,
-        current_step: 1,
+        current_step: 0, // last step sent; runner sends step 1 next
         next_send_at: nextSendAt,
         started_at:   new Date().toISOString(),
         paused:       false,

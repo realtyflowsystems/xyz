@@ -2,6 +2,7 @@
 // JWT-required. Called from command center to advance a client's build milestone.
 // POST { client_id, stage } — updates onboarding_stage/stage_name, sends Resend email
 // for stage >= 3, and logs to activity_log.
+// 2026-10-17: FROM moved to erics@realtyflowsystems.com (verified in Resend); portal base realtyflowsystems.com; phone (617) 501-1920.
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -36,7 +37,7 @@ const STAGE_EMAIL_DESC: Record<number, string> = {
   5: "Your revenue infrastructure is fully live. The system is running.",
 };
 
-const PORTAL_BASE_URL = "https://realtyflow.xyz/portal";
+const PORTAL_BASE_URL = "https://realtyflowsystems.com/portal";
 
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
@@ -147,7 +148,7 @@ serve(async (req: Request) => {
 
         <!-- Footer -->
         <div style="margin-top:40px;padding-top:20px;border-top:1px solid rgba(255,255,255,.08);">
-          <p style="font-size:11px;color:#555;line-height:1.7;margin:0;">Questions? Reply to this email or text (617) 702-2742.<br/>RealtyFlow Systems · 820 Massachusetts Ave, Cambridge, MA 02139</p>
+          <p style="font-size:11px;color:#555;line-height:1.7;margin:0;">Questions? Reply to this email or call (617) 501-1920.<br/>RealtyFlow Systems · 820 Massachusetts Ave, Cambridge, MA 02139</p>
         </div>
       </td>
     </tr>
@@ -162,7 +163,8 @@ serve(async (req: Request) => {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        from: "Erics at RealtyFlow <erics@realtyflow.xyz>",
+        from: "Erics at RealtyFlow <erics@realtyflowsystems.com>",
+        reply_to: "erics@realtyflowsystems.com",
         to: [email],
         subject: `Your RealtyFlow system — ${stageName}`,
         html: htmlBody,
