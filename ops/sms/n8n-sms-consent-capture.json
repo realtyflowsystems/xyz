@@ -1,0 +1,101 @@
+{
+  "name": "RFS SMS Consent Capture (Booking Form)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "rfs-sms-consent-CHANGE-ME-TO-A-LONG-RANDOM-STRING",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "b2000000-0000-4000-8000-000000000001",
+      "name": "Booking Form Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "rfs-sms-consent"
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $input.first().json;\nconst b = j.body || {};\nconst digits = String(b.phone || '').replace(/\\D/g, '');\nconst ten = digits.length === 11 && digits[0] === '1' ? digits.slice(1) : digits;\nconst consentText = String(b.consent_text || '');\nconst valid = ten.length === 10 && b.sms_consent === true && consentText.length > 20;\nconst ip = String((j.headers || {})['x-forwarded-for'] || '').split(',')[0].trim().slice(0, 45) || null;\nreturn [{ json: {\n  valid,\n  phone: valid ? '+1' + ten : null,\n  source: String(b.source || 'booking-form').slice(0, 100),\n  consent_text: consentText.slice(0, 1000),\n  ip\n} }];"
+      },
+      "id": "b2000000-0000-4000-8000-000000000002",
+      "name": "Validate Consent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b2000000-0000-4000-8000-000000000003",
+      "name": "Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [480, 0]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH up AS (\n  INSERT INTO sms_consent (phone_e164, status, consent_source, consent_text, consent_at, consent_ip)\n  VALUES ($1, 'opted_in', $2, $3, now(), $4)\n  ON CONFLICT (phone_e164) DO UPDATE\n    SET status = 'opted_in', consent_source = EXCLUDED.consent_source,\n        consent_text = EXCLUDED.consent_text, consent_at = now(),\n        consent_ip = EXCLUDED.consent_ip, opted_out_at = NULL, updated_at = now()\n  RETURNING phone_e164\n)\nINSERT INTO sms_events (phone_e164, direction, event_type, body)\nSELECT phone_e164, 'in', 'consent', $2 FROM up;",
+        "options": {
+          "queryReplacement": "={{ [$json.phone, $json.source, $json.consent_text, $json.ip] }}"
+        }
+      },
+      "id": "b2000000-0000-4000-8000-000000000004",
+      "name": "Upsert Consent",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [720, -80]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true } }}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "b2000000-0000-4000-8000-000000000005",
+      "name": "Respond 200",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [960, -80]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: false, error: 'valid phone and explicit SMS consent required' } }}",
+        "options": { "responseCode": 400 }
+      },
+      "id": "b2000000-0000-4000-8000-000000000006",
+      "name": "Respond 400",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [720, 100]
+    }
+  ],
+  "connections": {
+    "Booking Form Webhook": { "main": [[{ "node": "Validate Consent", "type": "main", "index": 0 }]] },
+    "Validate Consent": { "main": [[{ "node": "Valid?", "type": "main", "index": 0 }]] },
+    "Valid?": {
+      "main": [
+        [{ "node": "Upsert Consent", "type": "main", "index": 0 }],
+        [{ "node": "Respond 400", "type": "main", "index": 0 }]
+      ]
+    },
+    "Upsert Consent": { "main": [[{ "node": "Respond 200", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}
