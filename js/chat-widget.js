@@ -21,8 +21,8 @@
 (function () {
   'use strict';
 
-  var BASE = 'https://wufmcymarbkrjzaqapuu.supabase.co/functions/v1';
-  var ANON = 'sb_publishable_u0H1VuhN27xEDwLYUL4DIA_www1NJaS';
+  var BASE = 'https://qpuhzipouxictfnufuiu.supabase.co/functions/v1';
+  var ANON = 'sb_publishable_-EQhk0cxGIqMIbp6-oh4wQ_OgpsnV-1';
 
   var SK_KEY    = 'rfs_chat_sk';
   var NAME_KEY  = 'rfs_chat_name';
