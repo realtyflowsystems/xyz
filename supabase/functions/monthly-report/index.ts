@@ -1,12 +1,7 @@
 // monthly-report — RealtyFlow Systems
 // Emails every active client (onboarding_stage >= 4) a 30-day performance summary.
-//
-// To schedule: select cron.schedule('monthly-report', '0 9 1 * *',
-//   $$select net.http_post(
-//     url:='https://wufmcymarbkrjzaqapuu.supabase.co/functions/v1/monthly-report',
-//     headers:='{"Authorization":"Bearer YOUR_SERVICE_ROLE_KEY"}'::jsonb
-//   )$$
-// );
+// Scheduled via pg_cron: '0 9 1 * *'.
+// 2026-10-17: FROM moved to erics@realtyflowsystems.com (verified in Resend); portal link realtyflowsystems.com.
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -22,14 +17,10 @@ serve(async (_req: Request) => {
     console.warn("RESEND_API_KEY not set — email sending skipped");
   }
 
-  // Month label for subject and email body
   const now = new Date();
   const monthYear = now.toLocaleDateString("en-US", { month: "long", year: "numeric" });
-
-  // 30-day window
   const since = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString();
 
-  // ── 1. Get all live clients (onboarding_stage >= 4) with lead info ─────────
   const { data: clients, error: clientsErr } = await supabase
     .from("clients")
     .select(`
@@ -62,9 +53,6 @@ serve(async (_req: Request) => {
     );
   }
 
-  // ── 2. System-wide stats for the past 30 days ─────────────────────────────
-
-  // bookings_count: leads who reached booked stage (stage >= 3) with bookings in window
   const { count: bookingsCount } = await supabase
     .from("bookings")
     .select("id", { count: "exact", head: true })
@@ -79,19 +67,16 @@ serve(async (_req: Request) => {
       ).data?.map((l: { id: string }) => l.id) ?? []
     );
 
-  // new_leads_count: all leads created in the past 30 days
   const { count: newLeadsCount } = await supabase
     .from("leads")
     .select("id", { count: "exact", head: true })
     .gte("created_at", since);
 
-  // emails_sent_count: emails sent in the past 30 days
   const { count: emailsSentCount } = await supabase
     .from("emails")
     .select("id", { count: "exact", head: true })
     .gte("sent_at", since);
 
-  // revenue_30d: sum of succeeded payments in the past 30 days
   const { data: revenueRows } = await supabase
     .from("payments")
     .select("amount_cents")
@@ -110,7 +95,6 @@ serve(async (_req: Request) => {
     revenue30d,
   };
 
-  // ── 3. Send each client their report ──────────────────────────────────────
   const results: Array<{ client_id: string; email: string; status: string }> = [];
 
   for (const client of clients) {
@@ -140,7 +124,8 @@ serve(async (_req: Request) => {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          from: "Erics at RealtyFlow <erics@realtyflow.xyz>",
+          from: "Erics at RealtyFlow <erics@realtyflowsystems.com>",
+          reply_to: "erics@realtyflowsystems.com",
           to:   [lead.email],
           subject,
           html,
@@ -158,7 +143,6 @@ serve(async (_req: Request) => {
       console.log(`sent to ${lead.email}:`, payload?.id);
       results.push({ client_id: client.id, email: lead.email, status: "sent" });
 
-      // Log the send in emails table
       await supabase.from("emails").insert({
         lead_id: lead.id,
         subject,
@@ -180,8 +164,6 @@ serve(async (_req: Request) => {
   );
 });
 
-// ── Email helpers ─────────────────────────────────────────────────────────────
-
 interface ReportStats {
   newLeadsCount:   number;
   bookingsCount:   number;
@@ -201,7 +183,7 @@ ${body}
 <tr><td style="padding:20px 40px;border-top:1px solid rgba(255,255,255,.05);">
   <p style="margin:0;font-size:11px;color:#333;font-family:Arial,sans-serif;line-height:1.6;">
     RealtyFlow Systems &middot; 820 Massachusetts Ave Cambridge MA<br/>
-    <a href="mailto:erics@realtyflow.xyz" style="color:#555;text-decoration:none;">erics@realtyflow.xyz</a>
+    <a href="mailto:erics@realtyflowsystems.com" style="color:#555;text-decoration:none;">erics@realtyflowsystems.com</a>
   </p>
 </td></tr>
 </table>
@@ -217,7 +199,7 @@ function monthlyReportEmail(
   stats: ReportStats,
   portalToken: string
 ): string {
-  const portalUrl = `https://realtyflow.xyz/portal?token=${portalToken}`;
+  const portalUrl = `https://realtyflowsystems.com/portal/?token=${portalToken}`;
 
   return emailShell(`
 <tr><td style="padding:36px 40px 24px;border-bottom:1px solid rgba(201,168,76,.15);">
