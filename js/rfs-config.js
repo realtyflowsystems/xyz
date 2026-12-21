@@ -3,8 +3,8 @@
 // Dashboard → Settings → API → copy Project URL and anon/public key.
 
 const RFS = {
-  supabaseUrl:  'https://wufmcymarbkrjzaqapuu.supabase.co',
-  supabaseKey:  'sb_publishable_u0H1VuhN27xEDwLYUL4DIA_www1NJaS', // Dashboard → Settings → API → anon/public key
+  supabaseUrl:  'https://qpuhzipouxictfnufuiu.supabase.co',
+  supabaseKey:  'sb_publishable_-EQhk0cxGIqMIbp6-oh4wQ_OgpsnV-1', // Dashboard → Settings → API → anon/public key
 
   // Booking endpoint (same as supabaseUrl + /functions/v1/booking-create)
   bookingEndpoint() {

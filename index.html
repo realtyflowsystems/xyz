@@ -596,7 +596,7 @@ html,body{background:#0A0A0A!important;color:#FFFFFF;font-family:'DM Sans',sans-
     if(!isValidEmail(val)){shakeInput();return;}
     submitBtn.disabled=true;
     submitBtn.textContent='Sending…';
-    fetch('https://wufmcymarbkrjzaqapuu.supabase.co/functions/v1/lead-capture',{
+    fetch('https://qpuhzipouxictfnufuiu.supabase.co/functions/v1/lead-capture',{
       method:'POST',
       headers:{'Content-Type':'application/json'},
       body:JSON.stringify({email:val,source:'exit-intent'})
