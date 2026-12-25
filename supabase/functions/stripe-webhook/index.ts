@@ -1,6 +1,6 @@
 // stripe-webhook — RealtyFlow Systems
 // On checkout.session.completed: upsert lead → insert payment → insert client → send onboarding email
-// Endpoint: https://wufmcymarbkrjzaqapuu.supabase.co/functions/v1/stripe-webhook (event: checkout.session.completed)
+// Endpoint: https://qpuhzipouxictfnufuiu.supabase.co/functions/v1/stripe-webhook (event: checkout.session.completed)
 // 2026-10-17: FROM moved to erics@realtyflowsystems.com (verified in Resend); links + contact on realtyflowsystems.com / (617) 501-1920.
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
@@ -11,11 +11,12 @@ const STAGE_NAME_CLIENT = "Client";
 const SITE = "https://realtyflowsystems.com";
 const CONTACT_EMAIL = "erics@realtyflowsystems.com";
 const CONTACT_PHONE = "(617) 501-1920";
+const MAX_AGE_SECONDS = 300; // Stripe's own default
 
 serve(async (req: Request) => {
   const signature     = req.headers.get("stripe-signature");
   const body          = await req.text();
-  const webhookSecret = Deno.env.get("STRIPE_WEBHOOK_SECRET")!;
+  const webhookSecret = Deno.env.get("STRIPE_WEBHOOK_SECRET") ?? "";
 
   if (!signature) return new Response("Missing stripe-signature", { status: 400 });
 
@@ -48,6 +49,20 @@ serve(async (req: Request) => {
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
   );
 
+  // The activity entry is written last, so finding one means this payment is fully handled.
+  const { data: done, error: doneErr } = await supabase
+    .from("activity_log")
+    .select("id")
+    .eq("type", "payment_received")
+    .eq("metadata->>stripe_session", stripeSessionId)
+    .limit(1);
+
+  if (doneErr) {
+    console.error("repeat check:", doneErr);
+    return new Response(JSON.stringify({ error: doneErr.message }), { status: 500 });
+  }
+  if (done?.length) return new Response(JSON.stringify({ received: true, repeat: true }), { status: 200 });
+
   const nameParts = customerName.trim().split(/\s+/);
   const fname     = nameParts[0] ?? "";
   const lname     = nameParts.slice(1).join(" ") || "";
@@ -73,9 +88,10 @@ serve(async (req: Request) => {
     return new Response(JSON.stringify({ error: leadErr.message }), { status: 500 });
   }
 
+  // Upsert: an earlier attempt or external-sync may already have saved this payment.
   const { data: payment, error: paymentErr } = await supabase
     .from("payments")
-    .insert({
+    .upsert({
       lead_id:                    lead.id,
       stripe_payment_intent_id:   stripePaymentIntent,
       stripe_customer_id:         stripeCustomerId,
@@ -85,26 +101,35 @@ serve(async (req: Request) => {
       status:                     "succeeded",
       tier,
       description:                session.metadata?.description ?? tier ?? "RealtyFlow Systems",
-    })
+    }, { onConflict: stripePaymentIntent ? "stripe_payment_intent_id" : "stripe_checkout_session_id" })
     .select()
     .single();
 
   if (paymentErr) {
-    console.error("payment insert:", paymentErr);
+    console.error("payment upsert:", paymentErr);
     return new Response(JSON.stringify({ error: paymentErr.message }), { status: 500 });
   }
 
-  const { data: client, error: clientErr } = await supabase
+  // One client per lead: a retry or a returning customer keeps their existing portal link.
+  let { data: client, error: clientErr } = await supabase
     .from("clients")
-    .insert({
-      lead_id:    lead.id,
-      payment_id: payment.id,
-    })
     .select()
-    .single();
+    .eq("lead_id", lead.id)
+    .maybeSingle();
+
+  if (!client && !clientErr) {
+    ({ data: client, error: clientErr } = await supabase
+      .from("clients")
+      .insert({
+        lead_id:    lead.id,
+        payment_id: payment.id,
+      })
+      .select()
+      .single());
+  }
 
   if (clientErr) {
-    console.error("client insert:", clientErr);
+    console.error("client lookup or insert:", clientErr);
     return new Response(JSON.stringify({ error: clientErr.message }), { status: 500 });
   }
 
@@ -123,6 +148,7 @@ serve(async (req: Request) => {
       headers: {
         Authorization: `Bearer ${resendKey}`,
         "Content-Type": "application/json",
+        "Idempotency-Key": `payment-email/${stripeSessionId}`, // Resend won't send the same one twice in 24h
       },
       body: JSON.stringify({
         from: "Erics at RealtyFlow <erics@realtyflowsystems.com>",
@@ -154,10 +180,16 @@ serve(async (req: Request) => {
 });
 
 async function verifyStripeSignature(payload: string, header: string, secret: string): Promise<boolean> {
+  if (!secret) {
+    console.error("STRIPE_WEBHOOK_SECRET is not set; refusing everything");
+    return false;
+  }
   try {
-    const parts     = Object.fromEntries(header.split(",").map(p => p.split("=")));
-    const timestamp = parts["t"];
-    const sig       = parts["v1"];
+    const parts     = header.split(",").map(p => p.trim().split("="));
+    const timestamp = parts.find(([k]) => k === "t")?.[1] ?? "";
+    const sigs      = parts.filter(([k]) => k === "v1").map(([, v]) => v ?? ""); // two while a secret is being changed
+    if (!/^\d+$/.test(timestamp)) return false;
+    if (Math.abs(Date.now() / 1000 - Number(timestamp)) > MAX_AGE_SECONDS) return false;
     const signed    = `${timestamp}.${payload}`;
     const key       = await crypto.subtle.importKey(
       "raw",
@@ -168,10 +200,18 @@ async function verifyStripeSignature(payload: string, header: string, secret: st
     );
     const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(signed));
     const hex = Array.from(new Uint8Array(mac)).map(b => b.toString(16).padStart(2, "0")).join("");
-    return hex === sig;
+    return sigs.some(sig => sameText(hex, sig));
   } catch {
     return false;
   }
+}
+
+// Compares every character, so timing doesn't hint at how much of a guess was right.
+function sameText(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
 }
 
 const TIER_NAMES: Record<string, string> = {

@@ -2,11 +2,23 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 
 const TEST_AGENTS = ["Anthony Willmott", "James Whitmore"];
 
-Deno.serve(async (_req: Request) => {
+Deno.serve(async (req: Request) => {
   const supabase = createClient(
     Deno.env.get("SUPABASE_URL")!,
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
   );
+
+  // Only our own scheduled jobs know this secret. Any failure means no.
+  const { data: allowed, error: secretErr } = await supabase.rpc("check_job_secret", {
+    p_secret: req.headers.get("x-job-secret") ?? "",
+  });
+  if (secretErr) console.error("job secret check:", secretErr);
+  if (allowed !== true) {
+    return new Response(JSON.stringify({ error: "Unauthorized" }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
 
   const since = new Date(Date.now() - 70 * 60 * 1000).toISOString();
 
