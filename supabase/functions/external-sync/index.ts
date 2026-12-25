@@ -270,6 +270,19 @@ serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
   const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
+
+  // Only our own scheduled jobs know this secret. Any failure means no.
+  const { data: allowed, error: secretErr } = await supabase.rpc("check_job_secret", {
+    p_secret: req.headers.get("x-job-secret") ?? "",
+  });
+  if (secretErr) console.error("job secret check:", secretErr);
+  if (allowed !== true) {
+    return new Response(JSON.stringify({ error: "Unauthorized" }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
   const url = new URL(req.url);
   const jobParam = url.searchParams.get("job") ?? "all";
   const results: Record<string, unknown>[] = [];

@@ -15,11 +15,23 @@ const FROM_ADDRESS = "Erics at RealtyFlow <erics@realtyflowsystems.com>";
 const REPLY_TO = "erics@realtyflowsystems.com";
 const LIST_UNSUBSCRIBE = "<mailto:erics@realtyflowsystems.com?subject=Unsubscribe>";
 
-serve(async (_req: Request) => {
+serve(async (req: Request) => {
   const supabase = createClient(
     Deno.env.get("SUPABASE_URL")!,
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
   );
+
+  // Only our own scheduled jobs know this secret. Any failure means no.
+  const { data: allowed, error: secretErr } = await supabase.rpc("check_job_secret", {
+    p_secret: req.headers.get("x-job-secret") ?? "",
+  });
+  if (secretErr) console.error("job secret check:", secretErr);
+  if (allowed !== true) {
+    return new Response(JSON.stringify({ error: "Unauthorized" }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
 
   const now = new Date().toISOString();
 

@@ -4,6 +4,7 @@
 //
 // POST { agent_id, team_id?, contact_method, notes?, locked? }
 // Returns { success, log_id, agents_locked }
+// Owner sign-in required, so a Zapier step cannot call this without one.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
 const supabase = createClient(
@@ -21,6 +22,9 @@ const VALID_METHODS = ['sms', 'email', 'dm', 'call', 'other'];
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   if (req.method !== 'POST') return new Response('', { status: 405 });
+
+  const denied = await requireOwner(req);
+  if (denied) return denied;
 
   try {
     const raw  = await req.json();
@@ -96,6 +100,16 @@ Deno.serve(async (req) => {
     return err('Internal error', 500);
   }
 });
+
+// Only the signed-in owner may use this. Any failure means no.
+async function requireOwner(req: Request): Promise<Response | null> {
+  const jwt = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '');
+  const { data: auth } = jwt ? await supabase.auth.getUser(jwt) : { data: null };
+  if (!auth?.user) return err('Please sign in again.', 401);
+  const { data: isAdmin, error } = await supabase.rpc('is_admin_user', { p_user_id: auth.user.id });
+  if (error) console.error('admin check error:', error);
+  return isAdmin === true ? null : err('Not allowed', 403);
+}
 
 function ok(data: unknown) {
   return new Response(JSON.stringify(data), {

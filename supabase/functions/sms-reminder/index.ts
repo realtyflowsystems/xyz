@@ -7,11 +7,23 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-serve(async (_req: Request) => {
+serve(async (req: Request) => {
   const supabase = createClient(
     Deno.env.get("SUPABASE_URL")!,
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
   );
+
+  // Only our own scheduled jobs know this secret. Any failure means no.
+  const { data: allowed, error: secretErr } = await supabase.rpc("check_job_secret", {
+    p_secret: req.headers.get("x-job-secret") ?? "",
+  });
+  if (secretErr) console.error("job secret check:", secretErr);
+  if (allowed !== true) {
+    return new Response(JSON.stringify({ error: "Unauthorized" }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
 
   const TELNYX_KEY   = Deno.env.get("TELNYX_API_KEY")!;
   const TELNYX_PHONE = Deno.env.get("TELNYX_PHONE")!;
