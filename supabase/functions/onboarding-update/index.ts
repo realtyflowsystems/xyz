@@ -1,11 +1,15 @@
 // onboarding-update — RealtyFlow Systems
-// JWT-required. Called from command center to advance a client's build milestone.
+// Admin only (private.admin_users). Called from command center to advance a client's build milestone.
 // POST { client_id, stage } — updates onboarding_stage/stage_name, sends Resend email
 // for stage >= 3, and logs to activity_log.
 // 2026-10-17: FROM moved to erics@realtyflowsystems.com (verified in Resend); portal base realtyflowsystems.com; phone (617) 501-1920.
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+function esc(v: unknown): string {
+  return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -48,6 +52,20 @@ serve(async (req: Request) => {
     return json({ error: "Method not allowed" }, 405);
   }
 
+  const supabase = createClient(
+    Deno.env.get("SUPABASE_URL")!,
+    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
+  );
+
+  // This function uses the service role, which skips table rules, so check the caller here.
+  const jwt = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
+  const { data: auth } = jwt ? await supabase.auth.getUser(jwt) : { data: null };
+  if (!auth?.user) return json({ error: "Please sign in again." }, 401);
+
+  const { data: isAdmin, error: adminError } = await supabase.rpc("is_admin_user", { p_user_id: auth.user.id });
+  if (adminError) console.error("admin check error:", adminError);
+  if (isAdmin !== true) return json({ error: "Not allowed" }, 403);
+
   let body: { client_id?: string; stage?: number };
   try {
     body = await req.json();
@@ -66,11 +84,6 @@ serve(async (req: Request) => {
   }
 
   const stageName = STAGE_NAMES[stage];
-
-  const supabase = createClient(
-    Deno.env.get("SUPABASE_URL")!,
-    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
-  );
 
   // 1. Update client milestone
   const { error: updateError } = await supabase
@@ -132,7 +145,7 @@ serve(async (req: Request) => {
         <div style="font-family:'Courier New',monospace;font-size:9px;color:#C9A84C;letter-spacing:.3em;text-transform:uppercase;margin-bottom:14px;">BUILD UPDATE</div>
 
         <!-- Greeting -->
-        <p style="font-size:15px;color:#E0E0E0;line-height:1.7;margin:0 0 8px;">Hi ${fname}, quick update on your build:</p>
+        <p style="font-size:15px;color:#E0E0E0;line-height:1.7;margin:0 0 8px;">Hi ${esc(fname)}, quick update on your build:</p>
 
         <!-- Stage headline -->
         <div style="border-left:3px solid #C9A84C;padding:16px 20px;margin:24px 0;background:#111;">

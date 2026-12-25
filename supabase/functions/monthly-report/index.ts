@@ -1,16 +1,31 @@
 // monthly-report — RealtyFlow Systems
 // Emails every active client (onboarding_stage >= 4) a 30-day performance summary.
-// Scheduled via pg_cron: '0 9 1 * *'.
+// Scheduled via pg_cron: '0 9 1 * *'. Only runs with the x-job-secret header that job sends.
 // 2026-10-17: FROM moved to erics@realtyflowsystems.com (verified in Resend); portal link realtyflowsystems.com.
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-serve(async (_req: Request) => {
+function esc(v: unknown): string {
+  return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+serve(async (req: Request) => {
   const supabase = createClient(
     Deno.env.get("SUPABASE_URL")!,
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
   );
+
+  const { data: allowed, error: secretErr } = await supabase.rpc("check_job_secret", {
+    p_secret: req.headers.get("x-job-secret") ?? "",
+  });
+  if (secretErr) console.error("job secret check:", secretErr);
+  if (allowed !== true) {
+    return new Response(JSON.stringify({ error: "Unauthorized" }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
 
   const resendKey = Deno.env.get("RESEND_API_KEY");
   if (!resendKey) {
@@ -159,7 +174,7 @@ serve(async (_req: Request) => {
   console.log(`monthly-report complete: ${sentCount}/${clients.length} sent`);
 
   return new Response(
-    JSON.stringify({ sent: sentCount, results }),
+    JSON.stringify({ sent: sentCount, total: clients.length }),
     { status: 200, headers: { "Content-Type": "application/json" } }
   );
 });
@@ -212,7 +227,7 @@ function monthlyReportEmail(
 
 <tr><td style="padding:28px 40px 20px;">
   <p style="margin:0;font-size:14px;color:#AAAAAA;line-height:1.7;font-family:Arial,sans-serif;">
-    Hi ${fname},
+    Hi ${esc(fname)},
   </p>
   <p style="margin:12px 0 0;font-size:14px;color:#AAAAAA;line-height:1.7;font-family:Arial,sans-serif;">
     Here's your system activity for ${monthYear}.
