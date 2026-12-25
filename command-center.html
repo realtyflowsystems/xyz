@@ -787,7 +787,7 @@ const TF = [
 ];
 
 // ── STATE ─────────────────────────────────────────────────────────────────────
-let leads=[], clients=[], payments=[], tracker={}, teamsData=[], agentsData=[], outreachData=[], teamsFilter='';
+let leads=[], clients=[], payments=[], tracker={}, teamsData=[], agentsData=[], outreachData=[], teamsFilter='', teamsFailed=false;
 let currentWeek=0, detailLeadId=null;
 
 // ── AUTH ──────────────────────────────────────────────────────────────────────
@@ -820,7 +820,7 @@ async function signOut() {
   document.getElementById('mainApp').style.display = 'none';
   document.getElementById('authScreen').style.display = 'flex';
   document.getElementById('authPassword').value = '';
-  leads=[]; clients=[]; payments=[]; tracker={};
+  leads=[]; clients=[]; payments=[]; tracker={}; teamsData=[]; agentsData=[]; outreachData=[];
 }
 
 // ── DATA ──────────────────────────────────────────────────────────────────────
@@ -1262,14 +1262,15 @@ function renderRevenue(){
 
 // ── TEAMS & OUTREACH ──────────────────────────────────────────────────────────
 async function loadTeamsData() {
-  const [{ data: teams }, { data: agents }, { data: outreach }] = await Promise.all([
+  const results = await Promise.all([
     sb.from('teams').select('*').order('created_at', { ascending: false }),
     sb.from('agents').select('*').order('created_at', { ascending: false }),
     sb.from('outreach_log').select('*').order('contacted_at', { ascending: false }),
   ]);
-  teamsData   = teams   || [];
-  agentsData  = agents  || [];
-  outreachData = outreach || [];
+  const failed = results.find(r => r.error);
+  teamsFailed = !!failed;
+  if (failed) { console.error('loadTeamsData:', failed.error); return; }
+  [teamsData, agentsData, outreachData] = results.map(r => r.data || []);
 }
 
 function filterTeams() {
@@ -1285,6 +1286,12 @@ function avatarUrl(name, email) {
 function renderTeams() {
   const wrap  = document.getElementById('teamsBody');
   const empty = document.getElementById('teamsEmpty');
+
+  if (teamsFailed) {
+    wrap.innerHTML = '<div class="empty-state"><strong>Could not load teams.</strong> Please refresh the page.</div>';
+    empty.style.display = 'none';
+    return;
+  }
 
   let teams = teamsData;
   let agents = agentsData;
@@ -1314,7 +1321,9 @@ function renderTeams() {
 
   const teamCards = teams.map(team => {
     const teamAgents = agents.filter(a => a.team_id === team.id);
-    const isLocked   = teamAgents.length > 0 && teamAgents.every(a => a.status === 'locked');
+    // Same rule as the team-status function: a lock entry in the log locks the whole team
+    const isLocked   = outreachData.some(o => o.team_id === team.id && o.locked) ||
+      (teamAgents.length > 0 && teamAgents.every(a => a.status === 'locked'));
     const hasContact = teamAgents.some(a => a.status !== 'pending');
     const badgeCls   = isLocked ? 'locked' : hasContact ? 'active' : 'pending';
     const badgeTxt   = isLocked ? 'LOCKED' : hasContact ? 'CONTACTED' : 'PENDING';
@@ -1378,6 +1387,22 @@ function toggleTeamCard(id) {
   el.style.display = el.style.display === 'none' ? 'block' : 'none';
 }
 
+// Saves a change and returns the changed rows, or null (after telling the user) if it failed.
+// A change blocked by the database rules gives no error, only zero rows, so that counts as failed
+// unless noneIsFine.
+async function saveChange(query, noneIsFine) {
+  const { data, error } = await query.select();
+  if (error || (!data?.length && !noneIsFine)) {
+    toast('Not saved: ' + (error?.message || 'please sign in again'));
+    return null;
+  }
+  return data || [];
+}
+
+function localDay(d) {
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+}
+
 // ── ADD TEAM MODAL ─────────────────────────────────────────────────────────────
 function openAddTeam() { document.getElementById('modalAddTeam').classList.add('open'); }
 
@@ -1426,7 +1451,7 @@ let _outreachAgentId = '', _outreachTeamId = '';
 function logOutreach(agentId, teamId) {
   _outreachAgentId = agentId;
   _outreachTeamId  = teamId;
-  document.getElementById('ol-date').value = new Date().toISOString().slice(0,10);
+  document.getElementById('ol-date').value = localDay(new Date());
   document.getElementById('modalOutreachLog').classList.add('open');
 }
 
@@ -1434,13 +1459,16 @@ async function saveOutreachLog() {
   const method = document.getElementById('ol-method').value;
   const notes  = document.getElementById('ol-notes').value.trim();
   const locked = document.getElementById('ol-lock').checked;
-  const now    = new Date().toISOString();
+  const day    = document.getElementById('ol-date').value;
+  const now    = new Date();
+  // Today keeps the exact time; another day is saved as noon
+  const when   = (!day || day === localDay(now)) ? now : new Date(day + 'T12:00:00');
 
   const { data, error } = await sb.from('outreach_log').insert({
     agent_id: _outreachAgentId || null,
     team_id:  _outreachTeamId  || null,
     contact_method: method,
-    contacted_at: now,
+    contacted_at: when.toISOString(),
     status: 'sent',
     locked,
     notes: notes || null,
@@ -1449,40 +1477,45 @@ async function saveOutreachLog() {
   if (error) { toast('Error: ' + error.message); return; }
   outreachData.unshift(data);
 
+  let saved;
   if (locked) {
-    await lockAgent(_outreachAgentId, _outreachTeamId);
+    saved = await lockAgent(_outreachAgentId, _outreachTeamId);
   } else {
-    // Just advance status to 'sent'
-    await sb.from('agents').update({ status: 'sent' }).eq('id', _outreachAgentId);
+    // First contact only: never unlock an agent or move one backwards
+    const rows = await saveChange(sb.from('agents').update({ status: 'sent' }).eq('id', _outreachAgentId).eq('status', 'pending'), true);
+    saved = !!rows;
     const a = agentsData.find(a => a.id === _outreachAgentId);
-    if (a) a.status = 'sent';
+    if (a && rows?.length) a.status = 'sent';
   }
 
   closeModal('modalOutreachLog');
   renderTeams();
-  toast(locked ? 'Contact logged & locked' : 'Outreach logged');
+  if (saved) toast(locked ? 'Contact logged & locked' : 'Outreach logged');
   ['ol-notes'].forEach(id => document.getElementById(id).value = '');
   document.getElementById('ol-lock').checked = false;
 }
 
+// Locks one agent, or every agent on the team when there is one. Returns whether it was saved.
 async function lockAgent(agentId, teamId) {
-  await sb.from('agents').update({ status: 'locked' }).eq('id', agentId);
-  const a = agentsData.find(a => a.id === agentId);
-  if (a) a.status = 'locked';
-  if (teamId) {
-    // Lock all agents on the team
-    await sb.from('agents').update({ status: 'locked' }).eq('team_id', teamId);
-    agentsData.filter(a => a.team_id === teamId).forEach(a => a.status = 'locked');
-    toast('Team locked — all agents blocked from outreach');
-  }
+  const targets = agentsData.filter(a => teamId ? a.team_id === teamId : a.id === agentId);
+  const rows = await saveChange(
+    sb.from('agents').update({ status: 'locked' }).eq(teamId ? 'team_id' : 'id', teamId || agentId),
+    !targets.length // an empty team has nobody to lock
+  );
+  if (!rows) return false;
+  targets.forEach(a => a.status = 'locked');
+  if (teamId) toast('Team locked — all agents blocked from outreach');
   renderTeams();
+  return true;
 }
 
 async function lockTeam(teamId) {
   if (!confirm('Lock this entire team? No further outreach will be sent to any agent on this team.')) return;
-  await lockAgent(null, teamId);
-  // Insert lock record
-  await sb.from('outreach_log').insert({ team_id: teamId, contact_method: 'other', locked: true, notes: 'Team locked manually' });
+  if (!(await lockAgent(null, teamId))) return;
+  const rows = await saveChange(sb.from('outreach_log').insert({ team_id: teamId, contact_method: 'other', locked: true, notes: 'Team locked manually' }));
+  if (!rows) return;
+  outreachData.unshift(rows[0]);
+  renderTeams();
   toast('Team locked');
 }
 
@@ -1491,14 +1524,14 @@ async function advanceAgentStatus(agentId) {
   const agent = agentsData.find(a => a.id === agentId);
   if (!agent || agent.status === 'locked' || agent.status === 'closed') return;
   const next = ORDER[ORDER.indexOf(agent.status) + 1] || 'closed';
-  await sb.from('agents').update({ status: next }).eq('id', agentId);
+  if (!(await saveChange(sb.from('agents').update({ status: next }).eq('id', agentId)))) return;
   agent.status = next;
   renderTeams();
   toast('Status → ' + next.toUpperCase());
 }
 
 async function setPrimary(teamId, agentId) {
-  await sb.from('teams').update({ primary_agent_id: agentId }).eq('id', teamId);
+  if (!(await saveChange(sb.from('teams').update({ primary_agent_id: agentId }).eq('id', teamId)))) return;
   const t = teamsData.find(t => t.id === teamId);
   if (t) t.primary_agent_id = agentId;
   renderTeams();
