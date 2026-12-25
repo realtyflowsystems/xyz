@@ -919,13 +919,13 @@ function renderCard(lead) {
   const cls = src==='Zillow'?'source-zillow':src==='Instagram'?'source-instagram':'source-referral';
   return `
     <div class="lead-card" onclick="openDetail('${lead.id}')">
-      <div class="card-name">${lead.fname} ${lead.lname||''}</div>
-      <div class="card-source ${cls}">${src||'Direct'}</div>
+      <div class="card-name">${esc(lead.fname)} ${esc(lead.lname)}</div>
+      <div class="card-source ${cls}">${esc(src||'Direct')}</div>
       <div class="card-meta">
-        ${lead.volume?`Vol: <span>${lead.volume}/mo</span>&nbsp;`:''}
-        ${lead.sides?`Sides: <span>${lead.sides}/yr</span>`:''}
+        ${lead.volume?`Vol: <span>${esc(lead.volume)}/mo</span>&nbsp;`:''}
+        ${lead.sides?`Sides: <span>${esc(lead.sides)}/yr</span>`:''}
       </div>
-      ${lead.tier?`<div class="card-tier">${lead.tier}</div>`:''}
+      ${lead.tier?`<div class="card-tier">${esc(lead.tier)}</div>`:''}
       <div class="card-date">${formatDate(lead.created_at)}</div>
       <div class="card-actions">
         <button class="card-btn advance" onclick="event.stopPropagation();advanceLead('${lead.id}')">Advance →</button>
@@ -987,13 +987,13 @@ function openDetail(id) {
       ${field('Tier',lead.tier||'—')}
       ${field('Added',formatDate(lead.created_at))}
     </div>
-    ${lead.notes?`<div class="form-group"><label class="form-label">Notes</label><div style="padding:10px 12px;background:var(--dark3);font-size:12px;color:var(--gray-l);line-height:1.6;">${lead.notes}</div></div>`:''}
+    ${lead.notes?`<div class="form-group"><label class="form-label">Notes</label><div style="padding:10px 12px;background:var(--dark3);font-size:12px;color:var(--gray-l);line-height:1.6;">${esc(lead.notes)}</div></div>`:''}
   `;
   document.getElementById('modalDetail').classList.add('open');
 }
 
 function field(label,val){
-  return `<div><div style="font-size:9px;font-family:'DM Mono',monospace;color:var(--gold);letter-spacing:.15em;text-transform:uppercase;margin-bottom:4px;">${label}</div><div style="font-size:13px;color:var(--gray-l);">${val}</div></div>`;
+  return `<div><div style="font-size:9px;font-family:'DM Mono',monospace;color:var(--gold);letter-spacing:.15em;text-transform:uppercase;margin-bottom:4px;">${label}</div><div style="font-size:13px;color:var(--gray-l);">${esc(val)}</div></div>`;
 }
 
 // ── ADD LEAD ──────────────────────────────────────────────────────────────────
@@ -1151,21 +1151,21 @@ function renderClients(){
     const dotStyle=STAGE_DOT_STYLE[stageMeta.dot];
     const stageOpts=ONBOARDING_STAGES.map((s,i)=>`<option value="${i}"${i===stageNum?' selected':''}>${s.label}</option>`).join('');
     return `<tr>
-      <td><div class="client-name">${name}</div></td>
-      <td>${l.phone||'—'}</td>
-      <td>${l.email||'—'}</td>
-      <td><div class="card-tier" style="display:inline-block;">${tier}</div></td>
+      <td><div class="client-name">${esc(name)}</div></td>
+      <td>${esc(l.phone||'—')}</td>
+      <td>${esc(l.email||'—')}</td>
+      <td><div class="card-tier" style="display:inline-block;">${esc(tier)}</div></td>
       <td style="color:var(--green);font-family:'Cormorant Garamond',serif;font-size:16px;">${amt}</td>
       <td><span class="status-badge status-active">Active</span></td>
       <td style="min-width:180px;">
         <div style="display:flex;align-items:center;gap:6px;margin-bottom:5px;">
           <span style="${dotStyle}"></span>
-          <span style="font-family:'DM Mono',monospace;font-size:9px;color:var(--gray-l);letter-spacing:.05em;">${c.onboarding_stage_name||stageMeta.label.split('— ')[1]||'Welcome'}</span>
+          <span style="font-family:'DM Mono',monospace;font-size:9px;color:var(--gray-l);letter-spacing:.05em;">${esc(c.onboarding_stage_name||stageMeta.label.split('— ')[1]||'Welcome')}</span>
         </div>
         <select onchange="updateClientStage('${c.id}',this)" style="background:var(--dark3);border:1px solid rgba(201,168,76,.2);color:var(--gray-l);font-size:9px;font-family:'DM Mono',monospace;padding:4px 6px;cursor:pointer;width:100%;max-width:170px;">${stageOpts}</select>
       </td>
-      <td style="font-family:'DM Mono',monospace;font-size:10px;">${c.go_live_date||'—'}</td>
-      <td style="max-width:180px;font-size:11px;color:var(--gray);">${c.notes||'—'}</td>
+      <td style="font-family:'DM Mono',monospace;font-size:10px;">${esc(c.go_live_date||'—')}</td>
+      <td style="max-width:180px;font-size:11px;color:var(--gray);">${esc(c.notes||'—')}</td>
     </tr>`;
   }).join('');
 }
@@ -1175,7 +1175,8 @@ async function updateClientStage(clientId, selectEl) {
   selectEl.disabled = true;
   try {
     const { data: { session } } = await sb.auth.getSession();
-    const token = session?.access_token || SB_KEY;
+    const token = session?.access_token;
+    if (!token) { toast('Session expired. Please sign in again.'); selectEl.disabled = false; return; }
     const res = await fetch(`${SB_URL}/functions/v1/onboarding-update`, {
       method: 'POST',
       headers: {
@@ -1252,8 +1253,8 @@ function renderRevenue(){
     const dt=p.created_at?new Date(p.created_at).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):'—';
     return `<div class="rev-log-row">
       <div class="rev-log-date">${dt}</div>
-      <div class="rev-log-name">${name}</div>
-      <div class="rev-log-tier">${p.description||p.tier||'—'}</div>
+      <div class="rev-log-name">${esc(name)}</div>
+      <div class="rev-log-tier">${esc(p.description||p.tier||'—')}</div>
       <div class="rev-log-amt">+${amt}</div>
     </div>`;
   }).join('');
@@ -1322,8 +1323,8 @@ function renderTeams() {
     return `<div class="team-card">
       <div class="team-card-header" onclick="toggleTeamCard('tc-${team.id}')">
         <div>
-          <div class="team-name">${team.team_name}</div>
-          <div class="team-meta">${team.market||'Market unknown'} · ${teamAgents.length} agent${teamAgents.length!==1?'s':''}</div>
+          <div class="team-name">${esc(team.team_name)}</div>
+          <div class="team-meta">${esc(team.market||'Market unknown')} · ${teamAgents.length} agent${teamAgents.length!==1?'s':''}</div>
         </div>
         <div style="display:flex;align-items:center;gap:10px;">
           <span class="team-badge ${badgeCls}">${badgeTxt}</span>
@@ -1332,7 +1333,7 @@ function renderTeams() {
       </div>
       <div id="tc-${team.id}" class="team-agents" style="display:none;">
         ${teamAgents.map(a => renderAgentRow(a, team)).join('') || '<div style="padding:16px 20px;font-size:12px;color:var(--gray);">No agents yet.</div>'}
-        ${teamLog.length ? `<div class="outreach-mini-log"><div style="color:var(--gold);margin-bottom:8px;letter-spacing:.1em;">OUTREACH LOG</div>${teamLog.map(o=>`<div class="outreach-log-entry"><span style="color:var(--gray-l);">${new Date(o.contacted_at).toLocaleDateString('en-US',{month:'short',day:'numeric'})}</span><span>${(o.contact_method||'').toUpperCase()}</span><span style="color:var(--gold);">${o.status}</span><span>${o.notes||''}</span></div>`).join('')}</div>` : ''}
+        ${teamLog.length ? `<div class="outreach-mini-log"><div style="color:var(--gold);margin-bottom:8px;letter-spacing:.1em;">OUTREACH LOG</div>${teamLog.map(o=>`<div class="outreach-log-entry"><span style="color:var(--gray-l);">${new Date(o.contacted_at).toLocaleDateString('en-US',{month:'short',day:'numeric'})}</span><span>${esc((o.contact_method||'').toUpperCase())}</span><span style="color:var(--gold);">${esc(o.status)}</span><span>${esc(o.notes)}</span></div>`).join('')}</div>` : ''}
       </div>
     </div>`;
   });
@@ -1356,12 +1357,12 @@ function renderAgentRow(agent, team) {
   const isPrimary = team && team.primary_agent_id === agent.id;
   const img = avatarUrl(agent.name, agent.email);
   return `<div class="agent-row">
-    <img class="agent-avatar" src="${img}" alt="${agent.name}" onerror="this.style.display='none'"/>
+    <img class="agent-avatar" src="${img}" alt="${esc(agent.name)}" onerror="this.style.display='none'"/>
     <div class="agent-info">
-      <div class="agent-name">${agent.name}${isPrimary?'<span class="primary-crown" title="Primary contact">👑</span>':''}</div>
-      <div class="agent-contact">${[agent.email, agent.phone].filter(Boolean).join(' · ')||'No contact info'}</div>
+      <div class="agent-name">${esc(agent.name)}${isPrimary?'<span class="primary-crown" title="Primary contact">👑</span>':''}</div>
+      <div class="agent-contact">${esc([agent.email, agent.phone].filter(Boolean).join(' · ')||'No contact info')}</div>
     </div>
-    <span class="agent-status ${agent.status||'pending'}">${(agent.status||'PENDING').toUpperCase()}</span>
+    <span class="agent-status ${esc(agent.status||'pending')}">${esc((agent.status||'PENDING').toUpperCase())}</span>
     <div class="agent-actions">
       <button class="agent-btn" onclick="logOutreach('${agent.id}','${team?.id||''}')">Log Contact</button>
       <button class="agent-btn" onclick="advanceAgentStatus('${agent.id}')">Advance</button>
@@ -1398,7 +1399,7 @@ function openAddAgent() {
   // Populate team dropdown
   const sel = document.getElementById('ag-team');
   sel.innerHTML = '<option value="">No team (solo)</option>' +
-    teamsData.map(t => `<option value="${t.id}">${t.team_name}</option>`).join('');
+    teamsData.map(t => `<option value="${t.id}">${esc(t.team_name)}</option>`).join('');
   document.getElementById('modalAddAgent').classList.add('open');
 }
 
@@ -1505,6 +1506,8 @@ async function setPrimary(teamId, agentId) {
 }
 
 // ── UTILS ─────────────────────────────────────────────────────────────────────
+// Database text can come from public forms: always esc() it before putting it in HTML.
+function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function closeModal(id){document.getElementById(id).classList.remove('open');}
 function formatDate(iso){if(!iso)return'—';return new Date(iso).toLocaleDateString('en-US',{month:'short',day:'numeric'});}
 function toast(msg){

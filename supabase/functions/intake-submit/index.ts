@@ -12,6 +12,10 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+function esc(v: unknown): string {
+  return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
@@ -243,7 +247,7 @@ serve(async (req: Request) => {
                    vertical-align:top;">${label}</td>
         <td style="padding:8px 12px;font-size:12px;color:#E0E0E0;font-family:Arial,sans-serif;
                    border-bottom:1px solid rgba(255,255,255,.05);
-                   vertical-align:top;">${display}</td>
+                   vertical-align:top;">${esc(display)}</td>
       </tr>`;
     };
 
@@ -278,7 +282,7 @@ serve(async (req: Request) => {
   <h1 style="margin:0;font-size:24px;font-weight:300;color:#FFFFFF;
              font-family:Georgia,serif;line-height:1.2;">
     Audit Intake Received<br/>
-    <em style="font-style:italic;color:#C9A84C;">${name.trim()}</em>
+    <em style="font-style:italic;color:#C9A84C;">${esc(name.trim())}</em>
   </h1>
 </td></tr>
 <tr><td style="padding:28px 40px;">
@@ -297,7 +301,7 @@ serve(async (req: Request) => {
 </td></tr>
 <tr><td style="padding:0 40px 32px;">
   <p style="margin:0;font-size:12px;color:#555555;font-family:Arial,sans-serif;line-height:1.6;">
-    Token: ${token || "none"}<br/>Lead ID: ${lead_id}
+    Token: ${esc(token || "none")}<br/>Lead ID: ${lead_id}
   </p>
 </td></tr>
 <tr><td style="padding:20px 40px;border-top:1px solid rgba(255,255,255,.05);">

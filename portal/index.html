@@ -279,6 +279,9 @@ function showDenied(msg) {
   document.getElementById('accessDenied').style.display = 'flex';
 }
 
+// Database text can come from public forms: always esc() it before putting it in HTML.
+function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+
 function populatePortal(client) {
   const lead = client.leads || {};
   const pay  = client.payments || {};
@@ -287,7 +290,7 @@ function populatePortal(client) {
   // Greeting
   if (lead.fname) {
     document.getElementById('portalHeadline').innerHTML =
-      `Welcome, <em>${lead.fname}</em>.<br>Your system is being built.`;
+      `Welcome, <em>${esc(lead.fname)}</em>.<br>Your system is being built.`;
   }
 
   // Milestone progress tracker
